@@ -1,4 +1,4 @@
-"""Fixture generators for asanoha.
+"""Fixture generators and the model exporter for asanoha.
 
 `ops.rms_norm` is transcribed from `RMSLayerNorm` in nequix (MIT)
 `nequix/layer_norm.py`; `layer.mlp`, `layer.random_layer`, `tp.paths` and

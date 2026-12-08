@@ -59,20 +59,12 @@ def with_vjp(f, x, rng):
     return {"in.x": x, "out.y": np.asarray(y), "in.d_y": d_y, "out.d_x": np.asarray(d_x)}
 
 
-def random_linear(irreps_in, irreps_out, rng, name):
-    """`e3nn.equinox.Linear(irreps_in=…, irreps_out=…, force_irreps_out=True)` with random weights.
+def linear_tensors(lin, ws, irreps_in, name):
+    """Weights `ws` of `lin`, an `e3nn.FunctionalLinear` on the regrouped `irreps_in`.
 
-    Returns the map of `[N, irreps_in.dim]` arrays and its weights. Like the
-    equinox module, the map is built on the regrouped input irreps; its
-    weights are split back by rows into one `{name}.{i}_{o}` per block `i` of
-    `irreps_in`, with `√α` folded in.
+    The weights are split back by rows into one `{name}.{i}_{o}` per block `i`
+    of `irreps_in`, with `√α` folded in.
     """
-    lin = e3nn.FunctionalLinear(irreps_in.regroup(), irreps_out)
-    ws = [rng.normal(size=ins.path_shape) for ins in lin.instructions]
-
-    def f(x):
-        return jax.vmap(lambda a: lin(ws, e3nn.IrrepsArray(irreps_in, a).regroup()).array)(x)
-
     tensors = {}
     rows = {}
     for i, (mul, ir) in enumerate(irreps_in):
@@ -81,7 +73,23 @@ def random_linear(irreps_in, irreps_out, rng, name):
         for ins, w in zip(lin.instructions, ws):
             if lin.irreps_in[ins.i_in].ir == ir:
                 tensors[f"{name}.{i}_{ins.i_out}"] = ins.path_weight * w[start : start + mul]
-    return f, tensors
+    return tensors
+
+
+def random_linear(irreps_in, irreps_out, rng, name):
+    """`e3nn.equinox.Linear(irreps_in=…, irreps_out=…, force_irreps_out=True)` with random weights.
+
+    Returns the map of `[N, irreps_in.dim]` arrays and its weights as
+    `linear_tensors`. Like the equinox module, the map is built on the
+    regrouped input irreps.
+    """
+    lin = e3nn.FunctionalLinear(irreps_in.regroup(), irreps_out)
+    ws = [rng.normal(size=ins.path_shape) for ins in lin.instructions]
+
+    def f(x):
+        return jax.vmap(lambda a: lin(ws, e3nn.IrrepsArray(irreps_in, a).regroup()).array)(x)
+
+    return f, linear_tensors(lin, ws, irreps_in, name)
 
 
 def linear(irreps_in, irreps_out, rng):

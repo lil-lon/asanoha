@@ -21,6 +21,8 @@ use crate::Layer;
 /// harmonics `l ≤ 3`, and the radial MLPs take `radial.n_basis` inputs.
 #[derive(Debug, Clone)]
 pub struct Model<T> {
+    /// Atomic number of each species.
+    pub atomic_numbers: Vec<u8>,
     /// Radial basis of the edge lengths.
     pub radial: RadialBasis<T>,
     /// Interaction layers.

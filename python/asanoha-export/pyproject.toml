@@ -1,7 +1,7 @@
 [project]
 name = "asanoha-export"
 version = "0.0.0"
-description = "Fixture generators for asanoha"
+description = "Fixture generators and the model exporter for asanoha"
 license = "MIT"
 requires-python = ">=3.12,<3.14"
 dependencies = [
