@@ -28,10 +28,10 @@ def random_layer(irreps_in, irreps_out, rng, prefix):
     """nequix's `NequixConvolution` with random weights.
 
     Returns `convolution(x, sh, radial, senders, receivers)`, `NequixConvolution.__call__`
-    without the kernel and with a species-independent skip; its weights and constants as
-    `{prefix}…` tensors; and its irreps.
+    without the kernel and with a species-independent skip; its weights as `{prefix}…`
+    tensors; and its irreps.
     """
-    table, irreps_tp = paths(irreps_in, irreps_out)
+    _, irreps_tp = paths(irreps_in, irreps_out)
     irreps_gated = gated(irreps_out)
     linear_1, tensors = random_linear(irreps_in, irreps_in, rng, f"{prefix}linear_1")
     linear_2, weights_2 = random_linear(irreps_tp, irreps_gated, rng, f"{prefix}linear_2")
@@ -50,14 +50,8 @@ def random_layer(irreps_in, irreps_out, rng, prefix):
         return e3nn.gate(features, even_act=jax.nn.silu, odd_act=jax.nn.tanh, even_gate_act=jax.nn.silu).array
 
     tensors |= weights_2 | weights_skip
-    tensors |= {prefix + k: v for k, v in path_tensors(irreps_in, irreps_tp, table).items()}
     tensors |= {f"{prefix}mlp.w{k}": w for k, w in enumerate(mlp_ws)}
     tensors |= {f"{prefix}norm.gamma.{b}": g for b, g in enumerate(gamma)}
-    tensors |= {
-        f"{prefix}norm.eps": np.array(EPS),
-        f"{prefix}gate.c_silu": np.asarray(c_silu()),
-        f"{prefix}in.avg_n_neighbors": np.array(AVG_N_NEIGHBORS),
-    }
     irreps = {
         f"{prefix}irreps_in": irreps_in,
         f"{prefix}irreps_tp": irreps_tp,
@@ -74,6 +68,12 @@ def write(out_dir: Path):
     rng = np.random.default_rng(0)
     for name, irreps_in, irreps_out in CASES:
         convolution, tensors, irreps = random_layer(irreps_in, irreps_out, rng, "")
+        table, irreps_tp = paths(irreps_in, irreps_out)
+        tensors |= path_tensors(irreps_in, irreps_tp, table) | {
+            "norm.eps": np.array(EPS),
+            "gate.c_silu": np.asarray(c_silu()),
+            "in.avg_n_neighbors": np.array(AVG_N_NEIGHBORS),
+        }
         receivers, senders = graph(rng)
         x = rng.normal(size=(N, irreps_in.dim))
         vectors = rng.normal(size=(len(receivers), 3))

@@ -1,16 +1,20 @@
 //! Layers against nequix's `NequixConvolution` and models against its
 //! `Nequix`, computed with e3nn-jax, from the fixtures written by
-//! `asanoha-export fixtures`.
+//! `asanoha-export fixtures`; and a pretrained model written by
+//! `asanoha-export export` against nequix itself, from the fixtures written by
+//! `asanoha-export fixtures-pretrained`.
 
 use asanoha_core::safetensors::SafeTensors;
 use asanoha_core::{Features, Irreps, Layout, Real, assert_close};
 use asanoha_nblist::{Algorithm, Cell, NeighborList, Structure};
 use asanoha_nequix::{Layer, Model};
 use asanoha_ops::{Gate, Linear, LinearPath, RmsNorm};
-use asanoha_radial::{Mlp, RadialBasis};
+use asanoha_radial::Mlp;
 use asanoha_tp::{CgEntry, Path, TensorProduct, TpDescriptor};
 
 const CASES: [&str; 3] = ["scalar_in", "hidden", "scalar_out"];
+
+const PRETRAINED: [&str; 3] = ["nacl", "srtio3", "near_cutoff"];
 
 fn reals(st: &SafeTensors, name: &str) -> Vec<f64> {
     st.tensor(name).unwrap().to_vec::<f64>().unwrap()
@@ -61,14 +65,13 @@ fn linear<T: Real>(
     Linear::new(irreps_in.clone(), irreps_out.clone(), paths).unwrap()
 }
 
-/// The tensor product of `{prefix}tp.paths` and `{prefix}tp.cg.*`.
+/// The tensor product of `tp.paths` and `tp.cg.*`.
 fn tensor_product<T: Real>(
     st: &SafeTensors,
-    prefix: &str,
     irreps_in: &Irreps,
     irreps_tp: &Irreps,
 ) -> TensorProduct<T> {
-    let paths = ints(st, &format!("{prefix}tp.paths"))
+    let paths = ints(st, "tp.paths")
         .as_chunks::<3>()
         .0
         .iter()
@@ -76,7 +79,7 @@ fn tensor_product<T: Real>(
             let (i, k) = (i as usize, k as usize);
             let l1 = irreps_in.blocks()[i].ir.l;
             let l3 = irreps_tp.blocks()[k].ir.l;
-            let cg = reals(st, &format!("{prefix}tp.cg.{l1}_{l_sh}_{l3}"))
+            let cg = reals(st, &format!("tp.cg.{l1}_{l_sh}_{l3}"))
                 .as_chunks::<4>()
                 .0
                 .iter()
@@ -101,38 +104,34 @@ fn tensor_product<T: Real>(
         sh_lmax: 3,
         paths,
     };
-    let avg_n_neighbors = reals(st, &format!("{prefix}in.avg_n_neighbors"))[0];
+    let avg_n_neighbors = reals(st, "in.avg_n_neighbors")[0];
     TensorProduct::new(desc, avg_n_neighbors).unwrap()
 }
 
-/// The layer whose tensors and irreps are named `{prefix}…`.
-fn layer<T: Real>(st: &SafeTensors, prefix: &str) -> Layer<T> {
-    let name = |n: &str| format!("{prefix}{n}");
-    let (irreps_in, irreps_tp) = (
-        irreps(st, &name("irreps_in")),
-        irreps(st, &name("irreps_tp")),
-    );
-    let irreps_gated = irreps(st, &name("irreps_gated"));
-    let names = ["mlp.w0", "mlp.w1", "mlp.w2"].map(name);
-    let mut sizes = vec![st.tensor(&names[0]).unwrap().shape()[0]];
+/// The layer of a `layer_*` fixture.
+fn layer<T: Real>(st: &SafeTensors) -> Layer<T> {
+    let (irreps_in, irreps_tp) = (irreps(st, "irreps_in"), irreps(st, "irreps_tp"));
+    let irreps_gated = irreps(st, "irreps_gated");
+    let names = ["mlp.w0", "mlp.w1", "mlp.w2"];
+    let mut sizes = vec![st.tensor(names[0]).unwrap().shape()[0]];
     sizes.extend(names.iter().map(|n| st.tensor(n).unwrap().shape()[1]));
     let gamma = (0..irreps_gated.blocks().len())
-        .map(|b| reals(st, &name(&format!("norm.gamma.{b}"))))
+        .map(|b| reals(st, &format!("norm.gamma.{b}")))
         .collect();
-    let eps = reals(st, &name("norm.eps"))[0];
+    let eps = reals(st, "norm.eps")[0];
     let layer = Layer {
-        linear_1: linear(st, &name("linear_1"), &irreps_in, &irreps_in),
+        linear_1: linear(st, "linear_1", &irreps_in, &irreps_in),
         mlp: Mlp {
             sizes,
             weights: names.iter().map(|n| to_t(&reals(st, n))).collect(),
         },
-        tp: tensor_product(st, prefix, &irreps_in, &irreps_tp),
-        linear_2: linear(st, &name("linear_2"), &irreps_tp, &irreps_gated),
-        skip: linear(st, &name("skip"), &irreps_in, &irreps_gated),
+        tp: tensor_product(st, &irreps_in, &irreps_tp),
+        linear_2: linear(st, "linear_2", &irreps_tp, &irreps_gated),
+        skip: linear(st, "skip", &irreps_in, &irreps_gated),
         norm: RmsNorm::new(irreps_gated.clone(), gamma, eps).unwrap(),
-        gate: Gate::new(irreps_gated, reals(st, &name("gate.c_silu"))[0]).unwrap(),
+        gate: Gate::new(irreps_gated, reals(st, "gate.c_silu")[0]).unwrap(),
     };
-    assert_eq!(layer.gate.irreps_out(), &irreps(st, &name("irreps_out")));
+    assert_eq!(layer.gate.irreps_out(), &irreps(st, "irreps_out"));
     layer
 }
 
@@ -148,7 +147,7 @@ struct Case<T: Real> {
 }
 
 fn case<T: Real>(st: &SafeTensors) -> Case<T> {
-    let layer = layer(st, "");
+    let layer = layer(st);
     let x = features(&irreps(st, "irreps_in"), &reals(st, "in.x"));
     let receivers = ints(st, "in.receivers");
     let row_offsets = (0..=x.n)
@@ -270,44 +269,23 @@ fn backward_adds_to_the_gradients() {
     assert_close!(twice.2, double(&once.2), 5e-16, 0.0);
 }
 
-/// The model whose layers are named `layers.{k}.…`.
-fn model<T: Real>(st: &SafeTensors) -> Model<T> {
-    let layers: Vec<Layer<T>> = (0..)
-        .map(|k| format!("layers.{k}."))
-        .take_while(|prefix| st.metadata().contains_key(&format!("{prefix}irreps_in")))
-        .map(|prefix| layer(st, &prefix))
-        .collect();
-    let last = layers[layers.len() - 1].gate.irreps_out();
-    let readout = linear(st, "readout", last, &"0e".parse().unwrap());
-    let scalar = |name: &str| T::from_f64(reals(st, name)[0]);
-    Model {
-        radial: RadialBasis {
-            r_max: scalar("radial.cutoff"),
-            n_basis: layers[0].mlp.sizes[0],
-            p: ints(st, "radial.p")[0] as i32,
-        },
-        layers,
-        readout,
-        scale: scalar("scale"),
-        shift: scalar("shift"),
-        atom_energies: to_t(&reals(st, "atom_energies")),
-    }
-}
-
-/// Checks the energy, forces and stress against e3nn-jax's, to `tol` of each
-/// relative to its largest expected magnitude, with the neighbor list built
-/// by asanoha.
-fn model_matches_e3nn<T: Real>(tol: [f64; 3]) {
-    let bytes = read("model_triclinic");
-    let st = SafeTensors::parse(&bytes).unwrap();
-    let model = model::<T>(&st);
-    let positions: Vec<[T; 3]> = reals(&st, "in.positions")
+/// Checks the energy, forces and stress of `model` on the periodic structure
+/// of the fixture `st`, with atoms of the species `species`, against the
+/// fixture's, to `tol` of each relative to its largest expected magnitude.
+/// The neighbor list is built by asanoha.
+fn evaluation_matches<T: Real>(
+    model: &Model<T>,
+    st: &SafeTensors,
+    species: &[usize],
+    tol: [f64; 3],
+) {
+    let positions: Vec<[T; 3]> = reals(st, "in.positions")
         .as_chunks::<3>()
         .0
         .iter()
         .map(|p| p.map(T::from_f64))
         .collect();
-    let rows = reals(&st, "in.cell");
+    let rows = reals(st, "in.cell");
     let cell = Cell::from_rows(core::array::from_fn(|a| {
         core::array::from_fn(|b| T::from_f64(rows[3 * a + b]))
     }))
@@ -318,11 +296,7 @@ fn model_matches_e3nn<T: Real>(tol: [f64; 3]) {
         pbc: [true; 3],
     };
     let nl = NeighborList::build(&structure, model.radial.r_max, Algorithm::CellList).unwrap();
-    let species: Vec<usize> = ints(&st, "in.species")
-        .iter()
-        .map(|&s| s as usize)
-        .collect();
-    let out = model.evaluate(&species, &nl);
+    let out = model.evaluate(species, &nl);
     let stress = out.virial.as_flattened().iter().map(|&v| v / cell.volume());
     let actual = [
         vec![out.energy],
@@ -331,8 +305,21 @@ fn model_matches_e3nn<T: Real>(tol: [f64; 3]) {
     ];
     let names = ["out.energy", "out.forces", "out.stress"];
     for ((actual, name), tol) in actual.iter().zip(names).zip(tol) {
-        assert_matches(actual, &reals(&st, name), tol);
+        assert_matches(actual, &reals(st, name), tol);
     }
+}
+
+/// The model of `model_triclinic`, read by [`Model::from_safetensors`],
+/// against e3nn-jax.
+fn model_matches_e3nn<T: Real>(tol: [f64; 3]) {
+    let bytes = read("model_triclinic");
+    let st = SafeTensors::parse(&bytes).unwrap();
+    let model = Model::<T>::from_safetensors(&st).unwrap();
+    let species: Vec<usize> = ints(&st, "in.species")
+        .iter()
+        .map(|&s| s as usize)
+        .collect();
+    evaluation_matches(&model, &st, &species, tol);
 }
 
 // The tolerances are about twice the largest errors measured; the forces
@@ -346,4 +333,47 @@ fn model_matches_e3nn_f64() {
 #[test]
 fn model_matches_e3nn_f32() {
     model_matches_e3nn::<f32>([8.5e-8, 2e-6, 9.5e-6]);
+}
+
+/// The pretrained model in `target/fixtures/nequix-mp-1.safetensors`,
+/// written by `asanoha-export export`, against nequix on `pretrained_*`.
+fn pretrained_matches_nequix<T: Real>(tol: [f64; 3]) {
+    let path = format!(
+        "{}/../../target/fixtures/nequix-mp-1.safetensors",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let model_bytes = std::fs::read(&path).unwrap();
+    let model_st = SafeTensors::parse(&model_bytes).unwrap();
+    let model = Model::<T>::from_safetensors(&model_st).unwrap();
+    for name in PRETRAINED {
+        let bytes = read(&format!("pretrained_{name}"));
+        let st = SafeTensors::parse(&bytes).unwrap();
+        assert_eq!(
+            model_st.metadata()["asanoha.source"],
+            st.metadata()["source"]
+        );
+        let species: Vec<usize> = ints(&st, "in.atomic_numbers")
+            .iter()
+            .map(|&z| {
+                let z = u8::try_from(z).unwrap();
+                model.atomic_numbers.iter().position(|&a| a == z).unwrap()
+            })
+            .collect();
+        evaluation_matches(&model, &st, &species, tol);
+    }
+}
+
+// The tolerances are about twice the largest errors measured over the
+// structures; the largest stress of `near_cutoff` is 1e-4.
+
+#[test]
+#[ignore = "needs the model file from `asanoha-export export`"]
+fn pretrained_matches_nequix_f64() {
+    pretrained_matches_nequix::<f64>([1.3e-15, 1e-14, 4e-14]);
+}
+
+#[test]
+#[ignore = "needs the model file from `asanoha-export export`"]
+fn pretrained_matches_nequix_f32() {
+    pretrained_matches_nequix::<f32>([3.6e-7, 2e-5, 2e-5]);
 }

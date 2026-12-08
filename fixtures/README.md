@@ -2,7 +2,8 @@
 
 Test data written by `python/asanoha-export`, with the versions in its
 `uv.lock`. Each `.safetensors` file records the producing package versions in
-`__metadata__`. Regenerate everything from the repository root with
+`__metadata__`. Regenerate everything except `nequix/pretrained_*` (see
+[Models](#models)) from the repository root with
 
 ```
 uv run --locked --project python/asanoha-export asanoha-export fixtures fixtures
@@ -168,20 +169,55 @@ node 3 receives none. The radial MLP has sizes `[8, 16, 16, num_irreps_tp]`.
 | `layer_hidden` | `5x0e+4x1o+3x2e+2x3o` | the same |
 | `layer_scalar_out` | `5x0e+4x1o+3x2e+2x3o` | `5x0e` |
 
+### Model file
+
+The format that `Model::from_safetensors` reads, used by `model_*` and
+written for pretrained models by `asanoha-export export`. `__metadata__`
+holds:
+
+| Key | |
+|---|---|
+| `asanoha.format_version` | `1` |
+| `asanoha.descriptor` | the JSON descriptor below |
+| `asanoha.source` | pretrained models only: the file name and SHA-256 of the `.nqx` and the nequix version that read it |
+
+The descriptor:
+
+| Key | |
+|---|---|
+| `model` | `"nequix"` |
+| `n_species` | number of species |
+| `cutoff` | cutoff of the radial basis and the neighbor list |
+| `lmax` | `3`, the degree of the spherical harmonics |
+| `radial` | `n_basis` and `p`, the number of basis functions and the exponent of the polynomial cutoff |
+| `scale`, `shift` | `ε_i = readout(h)_i · scale + shift + atom_energies[species_i]` |
+| `avg_n_neighbors` | `n̄` of every layer |
+| `constants` | `c_silu`, as `gate.c_silu` in `ops/`, and `norm_eps`, the `ε` of every norm |
+| `layers` | one object per layer: `irreps_in`, `irreps_tp`, `irreps_gated` and `irreps_out` as in `layer_*`, of degrees at most `lmax`; `mlp_sizes`, the widths of the radial MLP; and `paths`, each `{in_block, l1, l2, l3, out_block, mul}` in nequix's enumeration order, with `out_block` indexing `irreps_tp` |
+
+The tensors:
+
+| Tensor | dtype | Shape | |
+|---|---|---|---|
+| `atomic_numbers` | I64 | `[n_species]` | atomic number of each species, ascending as nequix numbers them |
+| `atom_energies` | F64 | `[n_species]` | per-species energy |
+| `layers.{k}.linear_1.{i}_{o}`, `layers.{k}.linear_2.{i}_{o}`, `layers.{k}.skip.{i}_{o}` | F64 | `[mul_in, mul_out]` | as `linear.{i}_{o}` in `ops/`, for layer `k` |
+| `layers.{k}.mlp.w{l}` | F64 | `[in, out]` | weights of the radial MLP's layer `l` |
+| `layers.{k}.norm.gamma.{b}` | F64 | `[mul_b]` | as in `ops/`, for `irreps_gated` |
+| `readout.0_0` | F64 | `[mul, 1]` | weights of the readout to `0e`, as `linear.{i}_{o}` in `ops/` |
+| `cg.{l1}_{l2}_{l3}` | F64 | `[nnz, 4]` | as `tp.cg.{l1}_{l2}_{l3}` in `tp/`, for every `(l1, l2, l3)` of the paths; `nnz ≤ (2l1 + 1)(2l2 + 1)(2l3 + 1)` |
+
+### Models
+
 `model_*`: nequix's `Nequix` with the layers of `layer_*`, transcribed from
 `node_energies` and the periodic branch of `__call__`, with random weights
 and `jax_enable_x64`, read by `crates/asanoha-nequix/tests/e3nn.rs`. The
-neighbor list is `matscipy.neighbours.neighbour_list("ijS", ...)` with
+model is in the model file format above, plus a structure and its outputs.
+The neighbor list is `matscipy.neighbours.neighbour_list("ijS", ...)` with
 receivers `i` and senders `j`, as nequix builds it; the reader builds its own.
 
 | Tensor | dtype | Shape | |
 |---|---|---|---|
-| `layers.{k}.…` | | | the tensors of `layer_*` other than `in.*` and `out.*`, plus `in.avg_n_neighbors`, for layer `k` |
-| `readout.0_0` | F64 | `[mul, 1]` | weights of the readout to `0e`, as `linear.{i}_{o}` in `ops/` |
-| `radial.cutoff` | F64 | `[]` | cutoff of the radial basis and the neighbor list |
-| `radial.p` | I64 | `[]` | exponent of the polynomial cutoff |
-| `scale`, `shift` | F64 | `[]` | `ε_i = readout(h)_i · scale + shift + atom_energies[species_i]` |
-| `atom_energies` | F64 | `[n_species]` | per-species energy |
 | `in.positions` | F64 | `[N, 3]` | Cartesian positions |
 | `in.cell` | F64 | `[3, 3]` | lattice vectors as rows, periodic along all axes |
 | `in.species` | I64 | `[N]` | species index |
@@ -189,9 +225,44 @@ receivers `i` and senders `j`, as nequix builds it; the reader builds its own.
 | `out.forces` | F64 | `[N, 3]` | `−∂E/∂r_i` from `jax.grad` |
 | `out.stress` | F64 | `[3, 3]` | `∂E/∂ε` for the symmetric strain `ε` from `jax.grad`, over the cell volume |
 
-`__metadata__` holds the irreps of `layer_*` for each layer `k` as
-`layers.{k}.irreps_*`.
-
 | File | Case |
 |---|---|
 | `model_triclinic` | 6 atoms of 3 species in a random triclinic cell, cutoff 4; layers `3x0e → 5x0e+4x1o+3x2e+2x3o → the same → 5x0e` |
+
+`pretrained_*`: a pretrained nequix model loaded with nequix's `load_model`,
+its weights cast to float64, evaluated by nequix's `Nequix.__call__` with
+`jax_enable_x64`, read by `crates/asanoha-nequix/tests/e3nn.rs`. Written
+from the repository root with
+
+```
+uv run --locked --project python/asanoha-export asanoha-export fixtures-pretrained <nequix-mp-1.nqx> fixtures
+```
+
+The test reads the model file of the same model, which is not in the
+repository. Write it and run the test with
+
+```
+uv run --locked --project python/asanoha-export asanoha-export export <nequix-mp-1.nqx> target/fixtures/nequix-mp-1.safetensors
+cargo test -p asanoha-nequix --test e3nn -- --ignored
+```
+
+| Tensor | dtype | Shape | |
+|---|---|---|---|
+| `in.positions` | F64 | `[N, 3]` | Cartesian positions |
+| `in.cell` | F64 | `[3, 3]` | lattice vectors as rows, periodic along all axes |
+| `in.atomic_numbers` | I64 | `[N]` | atomic numbers |
+| `out.energy` | F64 | `[]` | `E` |
+| `out.forces` | F64 | `[N, 3]` | `F` |
+| `out.stress` | F64 | `[3, 3]` | `σ` |
+
+`__metadata__` holds `source`, as `asanoha.source` of the model file, which
+the test compares.
+
+| File | Case |
+|---|---|
+| `pretrained_nacl` | nequix-mp-1 on rock-salt NaCl, `a = 5.64`, 8 atoms |
+| `pretrained_srtio3` | nequix-mp-1 on cubic perovskite SrTiO3, `a = 3.905`, repeated `2 × 1 × 1`, 10 atoms |
+| `pretrained_near_cutoff` | nequix-mp-1 on Fe and O `1e-3` inside the cutoff and H bonded to O beyond it, in a cubic cell of edge 20 |
+
+The cells of `nacl` and `srtio3` are strained by `N(0, 0.03)` and their atoms
+displaced by `N(0, 0.1)`.
