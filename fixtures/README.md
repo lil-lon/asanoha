@@ -211,8 +211,9 @@ The tensors:
 
 `model_*`: nequix's `Nequix` with the layers of `layer_*`, transcribed from
 `node_energies` and the periodic branch of `__call__`, with random weights
-and `jax_enable_x64`, read by `crates/asanoha-nequix/tests/e3nn.rs`. The
-model is in the model file format above, plus a structure and its outputs.
+and `jax_enable_x64`, read by `crates/asanoha-nequix/tests/e3nn.rs`;
+`tests/invariance.rs` reads only the model of `model_triclinic`. The model is
+in the model file format above, plus a structure and its outputs.
 The neighbor list is `matscipy.neighbours.neighbour_list("ijS", ...)` with
 receivers `i` and senders `j`, as nequix builds it; the reader builds its own.
 
