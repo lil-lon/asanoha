@@ -1,0 +1,18 @@
+[package]
+name = "asanoha-cli"
+description = "Command-line evaluation of asanoha models on extxyz structures"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "asanoha"
+path = "src/main.rs"
+
+[dependencies]
+asanoha-core = { path = "../asanoha-core" }
+asanoha-nblist = { path = "../asanoha-nblist" }
+asanoha-nequix = { path = "../asanoha-nequix" }
+
+[dev-dependencies]
+asanoha-core = { path = "../asanoha-core", features = ["testing"] }
