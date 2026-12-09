@@ -1,10 +1,12 @@
-//! Symmetries of the energy, forces and virial of the model of the fixture
-//! `model_triclinic`, which has random weights, on random structures:
-//! rotations and reflections, translations, permutations of the atoms and
-//! periodic supercells.
+//! Properties of the energy, forces and virial of the model of the fixture
+//! `model_triclinic`, which has random weights, on random structures: their
+//! symmetries under rotations and reflections, translations, permutations of
+//! the atoms and periodic supercells, the vanishing net force and torque, the
+//! forces and virial as derivatives of the energy, and their continuity at the
+//! cutoff.
 
 use asanoha_core::safetensors::SafeTensors;
-use asanoha_core::testing::XorShift64;
+use asanoha_core::testing::{XorShift64, finite_difference};
 use asanoha_core::{Real, assert_close};
 use asanoha_nblist::{Algorithm, Cell, NeighborList, Structure};
 use asanoha_nequix::{Evaluation, Model};
@@ -83,6 +85,11 @@ fn evaluate<T: Real>(model: &Model<T>, atoms: &Atoms) -> Evaluation<f64> {
     }
 }
 
+/// The largest magnitude in `values`.
+fn max_abs(values: &[f64]) -> f64 {
+    values.iter().fold(0.0, |m: f64, v| m.max(v.abs()))
+}
+
 /// Panics unless the energy, forces and virial of `actual` are within `tol`
 /// of `expected`'s, each relative to its largest expected magnitude.
 fn assert_matches(actual: &Evaluation<f64>, expected: &Evaluation<f64>, tol: [f64; 3]) {
@@ -94,14 +101,22 @@ fn assert_matches(actual: &Evaluation<f64>, expected: &Evaluation<f64>, tol: [f6
         ]
     };
     for ((a, b), tol) in parts(actual).iter().zip(parts(expected)).zip(tol) {
-        let max = b.iter().fold(0.0, |m: f64, v| m.max(v.abs()));
-        assert_close!(a, b, tol * max, 0.0);
+        assert_close!(a, b, tol * max_abs(&b), 0.0);
     }
 }
 
 /// `Q·v`.
 fn apply(q: &Mat3, v: [f64; 3]) -> [f64; 3] {
     q.map(|row| row[0] * v[0] + row[1] * v[1] + row[2] * v[2])
+}
+
+/// `a × b`.
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 
 /// `Q·W·Qᵀ`.
@@ -244,6 +259,122 @@ fn supercells<T: Real>(tol: [f64; 3]) {
     }
 }
 
+/// Panics unless the sum of `terms` is within `tol` of zero, relative to the
+/// largest term.
+fn assert_sum_vanishes(terms: &[[f64; 3]], tol: f64) {
+    let sum = terms
+        .iter()
+        .fold([0.0; 3], |s, t| core::array::from_fn(|k| s[k] + t[k]));
+    assert_close!(sum, [0.0; 3], tol * max_abs(terms.as_flattened()), 0.0);
+}
+
+/// The forces sum to zero, and without periodic axes so do their torques
+/// `r_i × F_i`.
+fn conservation<T: Real>(tol: [f64; 2]) {
+    let model = model::<T>();
+    let mut rng = XorShift64::new(5);
+    for _ in 0..STRUCTURES {
+        let pbc = random_pbc(&mut rng);
+        let atoms = random_atoms(&mut rng, &model, pbc);
+        let forces = evaluate(&model, &atoms).forces;
+        assert_sum_vanishes(&forces, tol[0]);
+        let isolated = Atoms {
+            pbc: [false; 3],
+            ..atoms
+        };
+        let forces = evaluate(&model, &isolated).forces;
+        let torques: Vec<[f64; 3]> = isolated
+            .positions
+            .iter()
+            .zip(&forces)
+            .map(|(&r, &f)| cross(r, f))
+            .collect();
+        assert_sum_vanishes(&torques, tol[1]);
+    }
+}
+
+/// `F_i = −∂E/∂r_i`, and `W = ∂E/∂ε` for the strain `r → r + ε·r` of the
+/// positions and the cell, against central differences with step `h`. The
+/// differences run over all nine entries of `ε`: its antisymmetric part
+/// rotates the structure and leaves `E` unchanged, so they match the
+/// symmetric `W`.
+fn finite_differences(h: f64, tol: [f64; 2]) {
+    let model = model::<f64>();
+    let mut rng = XorShift64::new(6);
+    for _ in 0..STRUCTURES {
+        let pbc = random_pbc(&mut rng);
+        let atoms = random_atoms(&mut rng, &model, pbc);
+        let out = evaluate(&model, &atoms);
+        let d_positions = finite_difference(
+            |x| {
+                let moved = Atoms {
+                    positions: x.as_chunks::<3>().0.to_vec(),
+                    ..atoms.clone()
+                };
+                evaluate(&model, &moved).energy
+            },
+            atoms.positions.as_flattened(),
+            h,
+        );
+        let gradient: Vec<f64> = out.forces.as_flattened().iter().map(|f| -f).collect();
+        assert_close!(d_positions, gradient, tol[0] * max_abs(&gradient), 0.0);
+        let d_strain = finite_difference(
+            |e| {
+                let e: Mat3 = e.as_chunks::<3>().0.try_into().unwrap();
+                let strain = |v: [f64; 3]| -> [f64; 3] {
+                    let d = apply(&e, v);
+                    core::array::from_fn(|k| v[k] + d[k])
+                };
+                let strained = Atoms {
+                    positions: atoms.positions.iter().map(|&p| strain(p)).collect(),
+                    cell: Cell::from_rows(atoms.cell.rows().map(strain)).unwrap(),
+                    ..atoms.clone()
+                };
+                evaluate(&model, &strained).energy
+            },
+            &[0.0; 9],
+            h,
+        );
+        let virial = out.virial.as_flattened();
+        assert_close!(d_strain, virial, tol[1] * max_abs(virial), 0.0);
+    }
+}
+
+/// Atoms `A`, `B` and `C` without periodic axes, with `B` at `r_c·(1 ∓ δ)`
+/// from `A`, just inside and just outside the cutoff `r_c`, and `C` within the
+/// cutoff of `A` only: the energy, forces and virial match on both sides, as
+/// the edge `A–B` vanishes at the cutoff. The forces and virial differ by the
+/// rounding of the polynomial cutoff near `r_c`. `δ = 1e-6` is above the
+/// rounding of f32 positions, which keeps `B` on its side.
+fn cutoff<T: Real>(tol: [f64; 3]) {
+    let model = model::<T>();
+    let r_c = model.radial.r_max.to_f64();
+    let n_species = model.atomic_numbers.len() as u64;
+    let mut rng = XorShift64::new(7);
+    for _ in 0..STRUCTURES {
+        // `B` lies along `u` from `A`, and `C` at 90° to 180° from it, so `C`
+        // is farther from `B` than `A` is.
+        let [u, v, _] = rng.rotation();
+        let angle = core::f64::consts::FRAC_PI_2 * (1.0 + rng.next_f64());
+        let s = r_c * (0.25 + 0.5 * rng.next_f64());
+        let c: [f64; 3] = core::array::from_fn(|k| s * (angle.cos() * u[k] + angle.sin() * v[k]));
+        let species: Vec<usize> = (0..3)
+            .map(|_| (rng.next_u64() % n_species) as usize)
+            .collect();
+        let atoms = |d: f64| Atoms {
+            positions: vec![[0.0; 3], u.map(|x| d * x), c],
+            species: species.clone(),
+            // Without periodic axes the cell does not change the neighbor
+            // list.
+            cell: Cell::from_rows([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]).unwrap(),
+            pbc: [false; 3],
+        };
+        let inside = evaluate(&model, &atoms(r_c * (1.0 - 1e-6)));
+        let outside = evaluate(&model, &atoms(r_c * (1.0 + 1e-6)));
+        assert_matches(&inside, &outside, tol);
+    }
+}
+
 // The tolerances are about twice the largest errors measured.
 
 #[test]
@@ -284,4 +415,29 @@ fn supercells_f64() {
 #[test]
 fn supercells_f32() {
     supercells::<f32>([1.1e-6, 2.8e-5, 4.9e-5]);
+}
+
+#[test]
+fn conservation_f64() {
+    conservation::<f64>([8.3e-16, 1.1e-15]);
+}
+
+#[test]
+fn conservation_f32() {
+    conservation::<f32>([4.4e-7, 3.4e-7]);
+}
+
+#[test]
+fn finite_differences_f64() {
+    finite_differences(1e-5, [3.7e-7, 3.7e-7]);
+}
+
+#[test]
+fn cutoff_f64() {
+    cutoff::<f64>([0.0, 1.9e-13, 3.1e-13]);
+}
+
+#[test]
+fn cutoff_f32() {
+    cutoff::<f32>([0.0, 1.1e-4, 1.8e-4]);
 }
