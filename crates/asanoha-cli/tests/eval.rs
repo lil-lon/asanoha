@@ -1,6 +1,6 @@
 //! `asanoha eval` with the model of the fixture `model_triclinic`: on its
-//! structure against the energy, forces and stress of e3nn-jax, and on
-//! inputs it rejects or evaluates without stress.
+//! structure against the energy, forces and stress of e3nn-jax, and on other
+//! inputs.
 
 use std::fmt::Debug;
 use std::process::{Command, Output};
@@ -121,6 +121,44 @@ fn writes_no_stress_unless_all_axes_are_periodic() {
     let comment = stdout.lines().nth(1).unwrap();
     assert!(!comment.contains("stress="), "{comment}");
     assert!(comment.ends_with(" pbc=\"T T F\""), "{comment}");
+}
+
+/// The output for a lattice with zero vectors along non-periodic axes, as ASE
+/// writes for ribbons and tubes, equals the output with nonzero vectors there
+/// apart from the lattice written.
+#[test]
+fn ignores_lattice_vectors_along_nonperiodic_axes() {
+    let atoms = "H 0.1 0.2 0.3\nC 1 0.9 1.2\nO 2.1 0.4 0.8\n";
+    for (k, (zero, full, pbc)) in [
+        ("0 0 0 0 0 0 0 0 0", "3 0 0 0 3 0 0 0 3", "F F F"),
+        ("3 0 0 0 0 0 0 0 3", "3 0 0 1 2 0 0 0 3", "T F T"),
+        ("0 0 0 0 0 0 1 1 3", "2 0 0 0 2 0 1 1 3", "F F T"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let [zero_out, full_out] = [zero, full].map(|lattice| {
+            let input = format!("3\nLattice=\"{lattice}\" pbc=\"{pbc}\"\n{atoms}");
+            let name = format!("lattice_{k}_{}.extxyz", lattice == full);
+            let out = eval(&name, &input, &[]);
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout).unwrap()
+        });
+        assert_eq!(zero_out.replace(zero, full), full_out, "{pbc}");
+    }
+}
+
+#[test]
+fn rejects_zero_lattice_vectors_along_periodic_axes() {
+    let input = "1\nLattice=\"0 0 0 0 0 0 0 0 0\" pbc=\"F F T\"\nH 0 0 0\n";
+    let out = eval("zero_lattice.extxyz", input, &[]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains("frame 0: invalid cell"), "{stderr}");
 }
 
 #[test]

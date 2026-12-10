@@ -98,9 +98,11 @@ fn eval<T: Real>(args: &Args) -> Result<(), String> {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let positions: Vec<[T; 3]> = frame.positions.iter().map(|r| r.map(T::from_f64)).collect();
+        // Without periodic axes the neighbor list needs no cell.
         let cell = frame
             .cell
-            .map(|rows| Cell::from_rows(rows.map(|r| r.map(T::from_f64))))
+            .filter(|_| frame.pbc != [false; 3])
+            .map(|rows| Cell::from_rows(complete(rows, frame.pbc).map(|r| r.map(T::from_f64))))
             .transpose()
             .map_err(|e| format!("frame {k}: {e}"))?;
         let structure = Structure {
@@ -129,6 +131,49 @@ fn eval<T: Real>(args: &Args) -> Result<(), String> {
         );
     }
     out.flush().map_err(|e| e.to_string())
+}
+
+/// The lattice vectors `rows` with each zero vector along a non-periodic axis
+/// replaced by a unit vector normal to the other vectors, as ASE's
+/// `complete_cell` does before nequix builds its neighbor list. When two
+/// vectors are zero, the pair chosen may differ from ASE's; the vectors along
+/// non-periodic axes do not change the neighbor list. Zero vectors along
+/// periodic axes, and the non-finite vectors normal only to zero vectors, are
+/// left for [`Cell::from_rows`] to reject.
+fn complete(mut rows: [[f64; 3]; 3], pbc: [bool; 3]) -> [[f64; 3]; 3] {
+    const ZERO: [f64; 3] = [0.0; 3];
+    for i in 0..3 {
+        if pbc[i] || rows[i] != ZERO {
+            continue;
+        }
+        let (b, c) = (rows[(i + 1) % 3], rows[(i + 2) % 3]);
+        let n = if b == ZERO {
+            normal(c)
+        } else if c == ZERO {
+            normal(b)
+        } else {
+            cross(b, c)
+        };
+        let length = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        rows[i] = n.map(|x| x / length);
+    }
+    rows
+}
+
+/// A vector normal to `a`: `a × e` for the unit vector `e` of the axis along
+/// which `a` is shortest.
+fn normal(a: [f64; 3]) -> [f64; 3] {
+    let k = (0..3).min_by(|&x, &y| a[x].abs().total_cmp(&a[y].abs()));
+    let e = std::array::from_fn(|m| if Some(m) == k { 1.0 } else { 0.0 });
+    cross(a, e)
+}
+
+fn cross(u: [f64; 3], v: [f64; 3]) -> [f64; 3] {
+    [
+        u[1] * v[2] - u[2] * v[1],
+        u[2] * v[0] - u[0] * v[2],
+        u[0] * v[1] - u[1] * v[0],
+    ]
 }
 
 #[cfg(test)]
