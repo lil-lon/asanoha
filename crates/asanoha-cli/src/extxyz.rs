@@ -241,13 +241,14 @@ fn entries(value: &str) -> impl Iterator<Item = &str> {
 fn columns(properties: &str) -> Result<(usize, usize), String> {
     let invalid = || format!("Properties {properties:?} is not a sequence of name:type:count");
     let fields: Vec<&str> = properties.split(':').collect();
-    if !fields.len().is_multiple_of(3) {
+    let (fields, rest) = fields.as_chunks::<3>();
+    if !rest.is_empty() {
         return Err(invalid());
     }
     let (mut species, mut pos, mut column) = (None, None, 0usize);
-    for p in fields.chunks_exact(3) {
-        let count: usize = p[2].parse().map_err(|_| invalid())?;
-        match (p[0], p[1], count) {
+    for &[name, kind, count] in fields {
+        let count: usize = count.parse().map_err(|_| invalid())?;
+        match (name, kind, count) {
             ("species", "S", 1) => species = Some(column),
             ("pos", "R", 3) => pos = Some(column),
             _ => {}
